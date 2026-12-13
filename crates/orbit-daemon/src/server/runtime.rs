@@ -1093,6 +1093,7 @@ impl DaemonRuntime {
             .await;
         if !slot_snaps.is_empty() {
             snapshots.extend(slot_snaps);
+            orbit_protocol::canonicalize_provider_quotas(&mut snapshots);
             self.account_slots.update_cached_quotas(&snapshots).await;
             self.account_slots
                 .refresh_detected_accounts(force_spares)
@@ -1103,6 +1104,7 @@ impl DaemonRuntime {
                 .send(crate::manager::DaemonBroadcast::AccountSlotsUpdated);
             return (snapshots, true);
         }
+        orbit_protocol::canonicalize_provider_quotas(&mut snapshots);
         self.account_slots.update_cached_quotas(&snapshots).await;
         if force_spares {
             self.account_slots.refresh_detected_accounts(true).await;

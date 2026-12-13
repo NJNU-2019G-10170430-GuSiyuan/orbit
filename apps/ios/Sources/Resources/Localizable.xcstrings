@@ -376,6 +376,28 @@
         }
       }
     },
+    "%@/day": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@/day"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日均 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@/日"
+          }
+        }
+      }
+    },
     "%d Conflict": {
       "localizations": {
         "en": {
@@ -2731,6 +2753,28 @@
         }
       }
     },
+    "5-hour limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5-hour limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 小时额度"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5時間上限"
+          }
+        }
+      }
+    },
     "7 Days": {
       "localizations": {
         "en": {
@@ -4604,6 +4648,28 @@
         }
       }
     },
+    "Another quota check is already running.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another quota check is already running."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在执行另一次配额检测，请稍候重试。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のクォータ確認が実行中です。"
+          }
+        }
+      }
+    },
     "Answered %d clarifying questions": {
       "localizations": {
         "en": {
@@ -6140,6 +6206,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "認証の有効期限切れ"
+          }
+        }
+      }
+    },
+    "Authentication expired — sign in again on this host.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authentication expired — sign in again on this host."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录状态已失效，请在此主机重新登录。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証の有効期限が切れました。このホストで再ログインしてください。"
           }
         }
       }
@@ -24949,6 +25037,28 @@
         }
       }
     },
+    "No active subscription quotas on this host.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No active subscription quotas on this host."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主机当前暂无活跃订阅配额。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このホストに有効なサブスクリプションクォータはありません。"
+          }
+        }
+      }
+    },
     "No active terminal output yet": {
       "localizations": {
         "en": {
@@ -25671,6 +25781,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无项目"
+          }
+        }
+      }
+    },
+    "No recorded usage in this period.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No recorded usage in this period."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该周期内暂无用量记录。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この期間の使用記録はありません。"
           }
         }
       }
@@ -27037,6 +27169,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "スタッシュメッセージ（任意）"
+          }
+        }
+      }
+    },
+    "Opus weekly limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opus weekly limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opus 周额度"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opus 週間上限"
           }
         }
       }
@@ -30500,6 +30654,28 @@
         }
       }
     },
+    "Quota service temporarily unavailable.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quota service temporarily unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配额服务暂时不可用。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クォータサービスが一時的に利用できません。"
+          }
+        }
+      }
+    },
     "Quote": {
       "localizations": {
         "en": {
@@ -30782,6 +30958,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "已运行子代理"
+          }
+        }
+      }
+    },
+    "Rate limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rate limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速率额度"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レート上限"
+          }
+        }
+      }
+    },
+    "Rate limited while checking quota.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rate limited while checking quota."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询配额频率受限，请稍后重试。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クォータ確認のレート制限に達しました。"
           }
         }
       }
@@ -34184,6 +34404,28 @@
         }
       }
     },
+    "Saved %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存省 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "節約 %@"
+          }
+        }
+      }
+    },
     "Saved stash": {
       "localizations": {
         "en": {
@@ -35812,6 +36054,28 @@
         }
       }
     },
+    "Show %d more": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show %d more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开其余 %d 项"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "さらに %d 件を表示"
+          }
+        }
+      }
+    },
     "Show %d more…": {
       "localizations": {
         "en": {
@@ -36050,6 +36314,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示全部对话"
+          }
+        }
+      }
+    },
+    "Show fewer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show fewer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折りたたむ"
           }
         }
       }
@@ -36821,6 +37107,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "音声入力にはマイクと音声認識の権限が必要です。"
+          }
+        }
+      }
+    },
+    "Spend": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spend"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "费用"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "費用"
           }
         }
       }
@@ -38276,6 +38584,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "応答を送信しました"
+          }
+        }
+      }
+    },
+    "Subscription Quotas": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscription Quotas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅配额"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サブスクリプションクォータ"
           }
         }
       }
@@ -39780,6 +40110,28 @@
         }
       }
     },
+    "Timed out checking quota.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out checking quota."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询配额超时。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クォータ確認がタイムアウトしました。"
+          }
+        }
+      }
+    },
     "Timed out waiting for the host to confirm this schedule’s run history.": {
       "localizations": {
         "en": {
@@ -40568,6 +40920,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载提醒偏好设置"
+          }
+        }
+      }
+    },
+    "Unable to check quota right now.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to check quota right now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法获取配额。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在クォータを確認できません。"
           }
         }
       }
@@ -42686,6 +43060,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "毎週月曜 09:00"
+          }
+        }
+      }
+    },
+    "Weekly limit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekly limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周额度"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "週間上限"
           }
         }
       }
@@ -45266,6 +45662,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "~"
+          }
+        }
+      }
+    },
+    "~%@ at current pace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ at current pace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按当前速度约剩 %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のペースで約 %@"
           }
         }
       }
