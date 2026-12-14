@@ -76,8 +76,12 @@ import {
 import {
   buildMobileBreakdownRows,
   buildMobileSpendOverview,
+  parseQuotaCountdownSpec,
   projectMobileQuotas
 } from '../../../main/ets/components/settings/OrbitSettingsUsageModel';
+import { OrbitSidePanelStore } from '../../../main/ets/model/stores/OrbitSidePanelStore';
+import { normalizeEffortSliderSlug } from '../../../main/ets/components/composer/OrbitEffortSliderLogic';
+import { resolveLocalizedSlashCommandDesc } from '../../../main/ets/components/composer/ComposerDispatchLogic';
 import {
   ExternalMcpServerRecordDto,
   InstalledPluginDto,
@@ -180,6 +184,10 @@ class FakePr6CoreBridge extends OrbitCoreBridge {
   public backgroundAsyncCalls: number = 0;
   public networkStateCalls: string[] = [];
   public memoryPressureCalls: number[] = [];
+  public sideQuestionReqPayloads: string[] = [];
+  public sideQuestionCallbacks: Array<(err: Error | null, payloadJson: string) => void> = [];
+  public warmSideSessionPayloads: string[] = [];
+  public resetSideThreadCalls: string[] = [];
 
   constructor() {
     super(null, false);
@@ -279,6 +287,36 @@ class FakePr6CoreBridge extends OrbitCoreBridge {
     this.memoryPressureCalls.push(level);
   }
   public override refreshProviderModels(_hostId: string, _force?: boolean): void {}
+  public override async warmSideSessionJson(reqJson: string): Promise<string> {
+    this.warmSideSessionPayloads.push(reqJson);
+    return '{}';
+  }
+  public override async resetSideQuestionThread(
+    hostId: string,
+    agentId: string | null,
+    cwd: string,
+    clearHistory: boolean
+  ): Promise<void> {
+    this.resetSideThreadCalls.push(`${hostId}|${agentId ?? ''}|${cwd}|${clearHistory ? '1' : '0'}`);
+  }
+  public override async cancelSideQuestion(_hostId: string, _requestId: string): Promise<void> {}
+  public override async askSideQuestionAsync(
+    reqJson: string,
+    onEvent: (err: Error | null, payloadJson: string) => void
+  ): Promise<string> {
+    this.sideQuestionReqPayloads.push(reqJson);
+    this.sideQuestionCallbacks.push(onEvent);
+    return `sq_req_${this.sideQuestionReqPayloads.length}`;
+  }
+  public override resolveModelSelectionJson(reqJson: string): string {
+    const parsed = JSON.parse(reqJson) as Record<string, string | null>;
+    const prov = parsed['provider'] ?? 'antigravity';
+    const desiredModel = parsed['desired_model'] ?? '';
+    const desiredEffort = parsed['desired_effort'] ?? '';
+    const modelId = desiredModel.length > 0 ? desiredModel : (prov === 'codex' ? 'gpt-5.4' : 'claude-sonnet-4-6');
+    const effort = desiredEffort.length > 0 ? desiredEffort : 'high';
+    return `{"provider":"${prov}","catalog":{"provider":"${prov}","configured_default_model":"${modelId}","configured_default_effort":"${effort}","models":[]},"selected_model_id":"${modelId}","selected_model_label":"${modelId}","selected_effort":"${effort}","selected_effort_label":"${effort}","thinking_options":[]}`;
+  }
   public override async discoverFleetRouterHostsJson(): Promise<string> { return '[]'; }
   public override async getFleetMeshSnapshotJson(): Promise<string> { return '{}'; }
 
@@ -2652,6 +2690,145 @@ export default function orbitPr6Test(): void {
       expect(bridge.memoryPressureCalls.length).assertEqual(2);
       expect(bridge.memoryPressureCalls[0]).assertEqual(1);
       expect(bridge.memoryPressureCalls[1]).assertEqual(2);
+    });
+
+    it('suppresses compact side-panel sheet reopen on cold hydrate and scope switch while keeping wide-screen docked restore', 0, () => {
+      const seed = new OrbitSidePanelStore(0);
+      seed.setCompactViewport(false);
+      seed.switchScope('host-1', 'ag-1');
+      seed.openTab(
+        {
+          tabId: 'files:host-1::ag-1',
+          kind: 'files',
+          hostId: 'host-1',
+          agentId: 'ag-1',
+          cwd: '/repo',
+          path: null,
+          parentHostId: 'host-1',
+          title: 'Files',
+          closable: true
+        },
+        { source: 'user', activate: true }
+      );
+      expect(seed.isOpen).assertTrue();
+      const persisted = seed.serializeState();
+      seed.dispose();
+
+      // Compact phone cold launch: tabs stay hydrated, modal sheet NEVER auto-opens.
+      const phone = new OrbitSidePanelStore(0);
+      phone.setCompactViewport(true);
+      expect(phone.hydrateFromJson(persisted)).assertTrue();
+      const phoneSnap = phone.switchScope('host-1', 'ag-1');
+      expect(phone.isOpen).assertFalse();
+      expect(phoneSnap.tabs.length).assertEqual(1);
+      expect(phoneSnap.activeTabId).assertEqual('files:host-1::ag-1');
+      phone.dispose();
+
+      // Wide-screen tablet/desktop cold launch: docked panel restores open as before.
+      const wide = new OrbitSidePanelStore(0);
+      wide.setCompactViewport(false);
+      expect(wide.hydrateFromJson(persisted)).assertTrue();
+      wide.switchScope('host-1', 'ag-1');
+      expect(wide.isOpen).assertTrue();
+      wide.dispose();
+    });
+
+    it('parses localized quota countdowns, space-separated effort labels, slash descriptions, and isolates gitStatus branch by cwd', 0, () => {
+      // 1. Quota countdown parsing
+      const inSpec = parseQuotaCountdownSpec('Resets in 2h 7m');
+      expect(inSpec.kind).assertEqual('in');
+      expect(inSpec.duration).assertEqual('2h 7m');
+      const soonSpec = parseQuotaCountdownSpec('Resets soon');
+      expect(soonSpec.kind).assertEqual('soon');
+      const noneSpec = parseQuotaCountdownSpec('   ');
+      expect(noneSpec.kind).assertEqual('none');
+      const rawSpec = parseQuotaCountdownSpec('Midnight UTC');
+      expect(rawSpec.kind).assertEqual('raw');
+      expect(rawSpec.duration).assertEqual('Midnight UTC');
+
+      // 2. Space-separated effort labels map to canonical slug for trilingual localization
+      expect(normalizeEffortSliderSlug('Extra High')).assertEqual('xhigh');
+      expect(normalizeEffortSliderSlug('extra_high')).assertEqual('xhigh');
+      expect(normalizeEffortSliderSlug('High')).assertEqual('high');
+
+      // 3. Built-in slash commands map to Resource; custom/MCP commands fall back with backticks stripped
+      const builtinDesc = resolveLocalizedSlashCommandDesc('btw', 'fallback');
+      expect(typeof builtinDesc !== 'string').assertTrue();
+      const customDesc = resolveLocalizedSlashCommandDesc('custom-mcp-tool', 'Run `cargo test` now');
+      expect(customDesc).assertEqual('Run cargo test now');
+
+      // 4. resolveWorkspaceBranch never leaks gitStatus.branch from a different cwd
+      const bridge = new FakePr6CoreBridge();
+      const store = createPr6TestStore(bridge);
+      store.activeCwd = '/Users/dev/project-b';
+      store.gitStatus = {
+        cwd: '/Users/dev/project-a',
+        is_git_repo: true,
+        branch: 'stale/old-branch',
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        files: []
+      };
+      expect(store.resolveWorkspaceBranch('/Users/dev/project-b')).assertEqual('');
+      expect(store.resolveWorkspaceBranch('/Users/dev/project-a')).assertEqual('stale/old-branch');
+    });
+
+    it('isolates /btw provider, model, thinking effort, and fast mode from main composer and preserves overrides across clear', 0, async () => {
+      const bridge = new FakePr6CoreBridge();
+      const store = createPr6TestStore(bridge);
+      store.composerProvider = 'antigravity';
+      store.composerModel = 'gemini-3-pro';
+      store.composerEffort = 'medium';
+      store.composerFastMode = false;
+
+      const scope = 'h1::ag1';
+      // 1. Scoped model/effort/fastMode selection never mutates Main Stage composer state
+      store.selectScopedSideQuestionProvider(scope, 'h1', 'ag1', '/repo', 'codex');
+      store.selectScopedSideQuestionModelEffort(scope, 'h1', 'ag1', '/repo', 'codex', 'gpt-5.4', 'xhigh');
+      store.toggleScopedSideQuestionFastMode(scope, 'h1', 'ag1', '/repo');
+
+      expect(store.composerProvider).assertEqual('antigravity');
+      expect(store.composerModel).assertEqual('gemini-3-pro');
+      expect(store.composerEffort).assertEqual('medium');
+      expect(store.composerFastMode).assertFalse();
+
+      const pre = store.getScopedSideQuestionState(scope, 'h1', 'ag1', '/repo');
+      expect(pre.provider).assertEqual('codex');
+      expect(pre.model).assertEqual('gpt-5.4');
+      expect(pre.effort).assertEqual('xhigh');
+      expect(pre.fastMode).assertTrue();
+      expect(pre.hasModelOverride).assertTrue();
+
+      // 2. Submitting sends scoped provider/model/effort/fast_mode and handles thinking_delta + done
+      store.submitScopedSideQuestion(scope, 'h1', 'ag1', '/repo', 'What changed?', 'user');
+      expect(bridge.sideQuestionReqPayloads.length).assertEqual(1);
+      const sentReq = JSON.parse(bridge.sideQuestionReqPayloads[0]) as Record<string, Object>;
+      expect(sentReq['provider']).assertEqual('codex');
+      expect(sentReq['model']).assertEqual('gpt-5.4');
+      expect(sentReq['effort']).assertEqual('xhigh');
+      expect(sentReq['fast_mode']).assertEqual(true);
+      expect(sentReq['question']).assertEqual('What changed?');
+
+      const cb = bridge.sideQuestionCallbacks[0];
+      cb(null, '{"kind":"thinking_delta","request_id":"sq_req_1","text_delta":"Checking git status..."}');
+      cb(null, '{"kind":"done","request_id":"sq_req_1","full_text":"Answer: **2 files**.","error":null,"cancelled":false}');
+
+      const settled = store.getScopedSideQuestionState(scope, 'h1', 'ag1', '/repo');
+      expect(settled.streaming).assertFalse();
+      expect(settled.entries.length).assertEqual(1);
+      expect(settled.entries[0].thinking).assertEqual('Checking git status...');
+      expect(settled.entries[0].answer).assertEqual('Answer: **2 files**.');
+      expect(settled.entries[0].streaming).assertFalse();
+
+      // 3. Clearing history clears entries/draft while preserving user's chosen model/effort override
+      store.clearScopedSideQuestion(scope);
+      const cleared = store.getScopedSideQuestionState(scope, 'h1', 'ag1', '/repo');
+      expect(cleared.entries.length).assertEqual(0);
+      expect(cleared.provider).assertEqual('codex');
+      expect(cleared.model).assertEqual('gpt-5.4');
+      expect(cleared.effort).assertEqual('xhigh');
+      expect(cleared.fastMode).assertTrue();
     });
   });
 }

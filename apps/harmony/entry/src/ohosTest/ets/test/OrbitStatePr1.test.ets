@@ -31,8 +31,16 @@ import {
   OrbitStageStore
 } from '../../../main/ets/model/stores/OrbitStageStore';
 import {
-  computeOlderPrefetchThresholdRows
+  OrbitStageRow,
+  computeOlderPrefetchThresholdRows,
+  ensureStageRowListUniqueKeys,
+  projectTurnToStageRows
 } from '../../../main/ets/model/viewmodels/OrbitStageRows';
+import {
+  OrbitStageTurnModel,
+  OrbitTimelineItemModel
+} from '../../../main/ets/model/viewmodels/OrbitStageModels';
+import { resolveStepGroupReuseId } from '../../../main/ets/components/stage/StageRowViews';
 
 function emptyWorkCounts(): TurnWorkCountsDto {
   return {
@@ -445,6 +453,64 @@ class TestEventFlushHandler implements OrbitEventFlushHandler {
   onResync(): void {
     this.resyncCallCount += 1;
     this.pendingFetch = this.stageStore.resyncActiveSession(24);
+  }
+}
+
+class ConcurrentSliceAndStreamBridge implements OrbitStageBridge {
+  public readonly deltaReqs: AgentStageDeltaRequestDto[] = [];
+  public sliceResolver: ((raw: string) => void) | null = null;
+  public sliceCalls: number = 0;
+
+  async agentStageDeltaByRequestJsonAsync(reqJson: string): Promise<string> {
+    const parsed = JSON.parse(reqJson) as AgentStageDeltaRequestDto;
+    this.deltaReqs.push(parsed);
+    const updatedTail = makeTurn('turn-11', 11, [], true);
+    const delta: AgentStageDeltaDto = {
+      revision: 2,
+      host_id: parsed.host_id,
+      agent: null,
+      replace_from_turn_index: 1,
+      changed_turns: [updatedTail],
+      total_turn_count: 12,
+      pending_permissions: [],
+      pending_questions: [],
+      pending_plan_approval: null,
+      session_turn_diffs: [],
+      latest_seq: 120,
+      reset: false,
+      aux_revision: 1,
+      aux_unchanged: true,
+      window_start_turn_index: parsed.since_window_start_turn_index ?? 10,
+      has_older_turns: true,
+      has_older_history: true,
+      oldest_loaded_seq: 10
+    };
+    return JSON.stringify(delta);
+  }
+
+  agentStageTurnsSliceJson(
+    _hostId: string,
+    _agentId: string,
+    _startTurnIndex: number,
+    _count: number
+  ): string {
+    return '[]';
+  }
+
+  agentStageTurnsSliceJsonAsync(
+    _hostId: string,
+    _agentId: string,
+    _startTurnIndex: number,
+    _count: number
+  ): Promise<string> {
+    this.sliceCalls += 1;
+    return new Promise<string>((resolve: (value: string) => void): void => {
+      this.sliceResolver = resolve;
+    });
+  }
+
+  loadOlderAgentTimeline(_hostId: string, _agentId: string, _limitEvents: number): boolean {
+    return false;
   }
 }
 
@@ -1235,6 +1301,538 @@ export default function orbitStatePr1Test(): void {
       expect(await store.fetchIncremental(session, 24)).assertTrue();
       expect(bridge.recordedPrependReqs.length).assertEqual(0);
       expect(bridge.fullDeltaCalls).assertEqual(1);
+    });
+
+    it('concurrentStreamingDeltaDuringLocalOlderSliceNeverResetsOrDuplicatesTurns', 0, async (): Promise<void> => {
+      const store = new OrbitStageStore();
+      const bridge = new ConcurrentSliceAndStreamBridge();
+      store.bindBridge(bridge);
+      const session = store.activateSession('host-race', 'agent-race') as OrbitStageSession;
+
+      const initDelta: AgentStageDeltaDto = {
+        revision: 1,
+        host_id: 'host-race',
+        agent: null,
+        replace_from_turn_index: 0,
+        changed_turns: [
+          makeTurn('turn-10', 10, [], false),
+          makeTurn('turn-11', 11, [], true)
+        ],
+        total_turn_count: 12,
+        pending_permissions: [],
+        pending_questions: [],
+        pending_plan_approval: null,
+        session_turn_diffs: [],
+        latest_seq: 110,
+        reset: true,
+        aux_revision: 1,
+        aux_unchanged: false,
+        window_start_turn_index: 10,
+        has_older_turns: true,
+        has_older_history: true,
+        oldest_loaded_seq: 10
+      };
+      expect(store.applyDelta(session, initDelta, session.generation)).assertTrue();
+      expect(session.windowStartTurnIndex).assertEqual(10);
+
+      // 1. Start async local older slice (`windowStartTurnIndex = 10 -> start = 2, count = 8`).
+      const loadPromise = store.loadOlderAsync(session);
+      expect(session.loadingOlder).assertTrue();
+      expect(session.loadingRemoteOlder).assertFalse();
+      expect(bridge.sliceCalls).assertEqual(1);
+
+      // 2. While slice is awaiting, a live streaming tail delta arrives.
+      expect(await store.fetchIncremental(session, 24)).assertTrue();
+      expect(bridge.deltaReqs.length).assertEqual(1);
+      // MUST remain strictly windowed (`turn_limit !== null` and `since_window_start_turn_index === 10`),
+      // NEVER flipping `preserveFullLoadedHistory = true` and causing a full reset or gap recovery!
+      expect(bridge.deltaReqs[0].turn_limit !== null).assertTrue();
+      expect(bridge.deltaReqs[0].since_window_start_turn_index).assertEqual(10);
+      expect(session.loadingOlder).assertTrue();
+
+      // 3. Resolve the local older slice with turns 2..9 (plus an intentional duplicate `turn-10` to test dedup).
+      const slicePayload: StageTurnDto[] = [
+        makeTurn('turn-2', 2, [], false),
+        makeTurn('turn-3', 3, [], false),
+        makeTurn('turn-10', 10, [], false)
+      ];
+      if (bridge.sliceResolver !== null) {
+        bridge.sliceResolver(JSON.stringify(slicePayload));
+      }
+      const inserted = await loadPromise;
+      expect(inserted).assertEqual(2);
+      expect(session.windowStartTurnIndex).assertEqual(2);
+      expect(session.loadingOlder).assertFalse();
+      expect(session.turns.length).assertEqual(4);
+      expect(session.turns[0].turnKey).assertEqual('turn-2');
+      expect(session.turns[1].turnKey).assertEqual('turn-3');
+      expect(session.turns[2].turnKey).assertEqual('turn-10');
+      expect(session.turns[3].turnKey).assertEqual('turn-11');
+      expect(session.lastRowSyncKind).assertEqual('pure_head_prepend');
+
+      // Every flattened stageRow composite key must be strictly unique.
+      const seen = new Set<string>();
+      for (let i = 0; i < session.stageRows.length; i++) {
+        const k = `${session.stageRows[i].rowKey}#${session.stageRows[i].kind}`;
+        expect(seen.has(k)).assertFalse();
+        seen.add(k);
+      }
+    });
+
+    it('staleLocalSliceAfterWindowResetIsDroppedWithoutCorruptingTurns', 0, async (): Promise<void> => {
+      const store = new OrbitStageStore();
+      const bridge = new ConcurrentSliceAndStreamBridge();
+      store.bindBridge(bridge);
+      const session = store.activateSession('host-stale', 'agent-stale') as OrbitStageSession;
+
+      const initDelta: AgentStageDeltaDto = {
+        revision: 1,
+        host_id: 'host-stale',
+        agent: null,
+        replace_from_turn_index: 0,
+        changed_turns: [
+          makeTurn('turn-10', 10, [], false),
+          makeTurn('turn-11', 11, [], false)
+        ],
+        total_turn_count: 12,
+        pending_permissions: [],
+        pending_questions: [],
+        pending_plan_approval: null,
+        session_turn_diffs: [],
+        latest_seq: 110,
+        reset: true,
+        aux_revision: 1,
+        aux_unchanged: false,
+        window_start_turn_index: 10,
+        has_older_turns: true,
+        has_older_history: true,
+        oldest_loaded_seq: 10
+      };
+      expect(store.applyDelta(session, initDelta, session.generation)).assertTrue();
+
+      const loadPromise = store.loadOlderAsync(session);
+      // Simulate an out-of-band reset that already expanded `windowStartTurnIndex` to 0.
+      const resetDelta: AgentStageDeltaDto = {
+        revision: 2,
+        host_id: 'host-stale',
+        agent: null,
+        replace_from_turn_index: 0,
+        changed_turns: [
+          makeTurn('turn-2', 2, [], false),
+          makeTurn('turn-10', 10, [], false),
+          makeTurn('turn-11', 11, [], false)
+        ],
+        total_turn_count: 3,
+        pending_permissions: [],
+        pending_questions: [],
+        pending_plan_approval: null,
+        session_turn_diffs: [],
+        latest_seq: 120,
+        reset: true,
+        aux_revision: 1,
+        aux_unchanged: true,
+        window_start_turn_index: 0,
+        has_older_turns: false,
+        has_older_history: false,
+        oldest_loaded_seq: 1
+      };
+      expect(store.applyDelta(session, resetDelta, session.generation)).assertTrue();
+
+      if (bridge.sliceResolver !== null) {
+        bridge.sliceResolver(JSON.stringify([makeTurn('turn-2', 2, [], false)]));
+      }
+      const inserted = await loadPromise;
+      expect(inserted).assertEqual(0);
+      expect(session.windowStartTurnIndex).assertEqual(0);
+      expect(session.turns.length).assertEqual(3);
+    });
+
+    it('activeScrollDeferralCoalescesTailDeltasAndFlushesOnStopWithoutBlockingRemoteOlder', 0, async (): Promise<void> => {
+      const store = new OrbitStageStore();
+      const bridge = new PrependDeltaTestBridge();
+      store.bindBridge(bridge);
+      let scheduledCount = 0;
+      store.setRefetchScheduler((_h: string, _a: string, _limit: number): void => {
+        scheduledCount += 1;
+      });
+      const session = store.activateSession('host-scroll', 'agent-scroll') as OrbitStageSession;
+      const initDelta: AgentStageDeltaDto = {
+        revision: 1,
+        host_id: 'host-scroll',
+        agent: null,
+        replace_from_turn_index: 0,
+        changed_turns: [
+          makeTurn('turn-cur-0', 0, [], false),
+          makeTurn('turn-cur-1', 1, [], true)
+        ],
+        total_turn_count: 2,
+        pending_permissions: [],
+        pending_questions: [],
+        pending_plan_approval: null,
+        session_turn_diffs: [],
+        latest_seq: 40,
+        reset: true,
+        aux_revision: 1,
+        aux_unchanged: false,
+        window_start_turn_index: 0,
+        has_older_turns: true,
+        has_older_history: true,
+        oldest_loaded_seq: 20
+      };
+      expect(store.applyDelta(session, initDelta, session.generation)).assertTrue();
+
+      // While actively scrolling away from bottom, non-urgent tail incremental fetch is deferred.
+      store.setActiveScrollDeferral(session.key, true);
+      expect(await store.fetchIncremental(session, 24)).assertFalse();
+      expect(bridge.fullDeltaCalls).assertEqual(0);
+
+      // Remote older load (`loadingRemoteOlder === true`) MUST bypass scroll deferral immediately!
+      await store.loadOlderAsync(session);
+      expect(session.loadingRemoteOlder).assertTrue();
+      expect(await store.fetchIncremental(session, 24)).assertTrue();
+      expect(bridge.recordedPrependReqs.length).assertEqual(1);
+
+      // Stopping scroll flushes any pending deferred tail fetch cleanly.
+      store.setActiveScrollDeferral(session.key, false);
+      expect(scheduledCount >= 1).assertTrue();
+      store.dispose();
+    });
+
+    it('ensureStageRowListUniqueKeysDisambiguatesCollidingCompositeKeys', 0, () => {
+      const turn = new OrbitStageTurnModel(makeTurn('turn-dup', 0, [], false), false);
+      const r1 = new OrbitStageRow('msg:shared:p#0', 'md_plain', turn);
+      const r2 = new OrbitStageRow('msg:shared:p#0', 'md_plain', turn);
+      const r3 = new OrbitStageRow('msg:existing:p#0', 'md_plain', turn);
+      const rows: OrbitStageRow[] = [r1, r2, r3];
+      const reserved: Set<string> = new Set<string>(['msg:existing:p#0#md_plain']);
+      const fixed = ensureStageRowListUniqueKeys(rows, reserved);
+      expect(fixed).assertEqual(2);
+      expect(rows[0].rowKey).assertEqual('msg:shared:p#0');
+      expect(rows[1].rowKey).assertEqual('msg:shared:p#0~d2');
+      expect(rows[2].rowKey).assertEqual('msg:existing:p#0~d2');
+    });
+
+    it('applyPrependDeltaRekeysBoundaryHeadTurnInPlacePreservingRowAndBlockIdentity', 0, () => {
+      const store = new OrbitStageStore();
+      const session = store.getOrCreateSession('h1', 'a1');
+      const replyItem: TimelineItemDto = {
+        item_type: 'assistant_message',
+        seq: 20,
+        item_id: 'msg-20',
+        text: 'Boundary reply',
+        streaming: false,
+        blocks: [{
+          kind: 'paragraph',
+          content_hash: 'h-para-20',
+          spans: [{
+            text: 'Boundary reply',
+            bold: false,
+            italic: false,
+            strikethrough: false,
+            inline_code: false,
+            link_url: null
+          }]
+        }]
+      };
+      const stepItem: TimelineItemDto = {
+        item_type: 'tool_call',
+        seq: 19,
+        call_id: 'call-19',
+        status: 'completed',
+        title: 'Ran build'
+      };
+      const partialHeadTurn: StageTurnDto = {
+        key: 'turn-init-19',
+        turn_index: 0,
+        anchor_seq: 19,
+        user_prompt: null,
+        is_compaction_command: false,
+        folded_steps: [stepItem],
+        work_counts: emptyWorkCounts(),
+        work_summary_label: 'Ran 1 command',
+        work_summary_live_label: '',
+        work_summary_includes_failure: false,
+        thought_duration_ms: null,
+        turn_duration_ms: 1200,
+        terminal_reply: replyItem,
+        notices: [],
+        live_segments: [
+          {
+            key: 'seg-19',
+            kind: 'step_group',
+            items: [stepItem],
+            summary: {
+              counts: {
+                edited_file_count: 0,
+                created_file_count: 0,
+                command_count: 1,
+                read_file_count: 0,
+                search_count: 0,
+                subagent_count: 0,
+                mcp_server_count: 0,
+                other_tool_count: 0,
+                thought_count: 0,
+                narration_count: 0,
+                action_steps: 1,
+                total_steps: 1,
+                failed_count: 0,
+                denied_count: 0,
+                unrecovered_failure_count: 0,
+                additions: 0,
+                deletions: 0
+              },
+              label: 'Ran 1 command',
+              live_label: '',
+              label_includes_failure: false
+            }
+          },
+          {
+            key: 'seg-20',
+            kind: 'assistant_message',
+            item: replyItem
+          }
+        ],
+        turn_diffs: [],
+        has_error: false,
+        has_unrecovered_error: false,
+        has_active_item: false,
+        started_at_ms: 1000,
+        completed_at_ms: 2200
+      };
+      const initDelta: AgentStageDeltaDto = {
+        revision: 1,
+        host_id: 'h1',
+        agent: null,
+        replace_from_turn_index: 0,
+        changed_turns: [partialHeadTurn],
+        total_turn_count: 1,
+        pending_permissions: [],
+        pending_questions: [],
+        pending_plan_approval: null,
+        session_turn_diffs: [],
+        latest_seq: 20,
+        reset: true,
+        aux_revision: 1,
+        aux_unchanged: false,
+        window_start_turn_index: 0,
+        has_older_turns: false,
+        has_older_history: true,
+        oldest_loaded_seq: 19
+      };
+      expect(store.applyDelta(session, initDelta, session.generation)).assertTrue();
+      expect(session.hasStageRows).assertTrue();
+      const origTurnModel = session.turns[0];
+      origTurnModel.userStepsExpandState = 1;
+      const origWorkedRow = session.stageRows[0];
+      const origReplyRow = session.stageRows[1];
+      const origBlockRef = origReplyRow.block;
+      expect(origWorkedRow.rowKey).assertEqual('worked:assistant_message:msg-20');
+
+      const promptItem: TimelineItemDto = {
+        item_type: 'user_prompt',
+        seq: 18,
+        item_id: 'prompt-18',
+        text: 'Run the build'
+      };
+      const mergedHeadTurn: StageTurnDto = {
+        key: 'turn-18',
+        turn_index: 0,
+        anchor_seq: 18,
+        user_prompt: promptItem,
+        is_compaction_command: false,
+        folded_steps: [stepItem],
+        work_counts: emptyWorkCounts(),
+        work_summary_label: 'Ran 1 command',
+        work_summary_live_label: '',
+        work_summary_includes_failure: false,
+        thought_duration_ms: null,
+        turn_duration_ms: 1200,
+        terminal_reply: replyItem,
+        notices: [],
+        live_segments: partialHeadTurn.live_segments,
+        turn_diffs: [],
+        has_error: false,
+        has_unrecovered_error: false,
+        has_active_item: false,
+        started_at_ms: 1000,
+        completed_at_ms: 2200
+      };
+      const prependDelta: AgentStagePrependDeltaDto = {
+        revision: 2,
+        host_id: 'h1',
+        agent: null,
+        fallback_full: false,
+        replace_head_count: 1,
+        prepended_turns: [mergedHeadTurn],
+        tail_replace_from_turn_index: 1,
+        tail_changed_turns: [],
+        total_turn_count: 1,
+        window_start_turn_index: 0,
+        has_older_turns: false,
+        has_older_history: false,
+        oldest_loaded_seq: 18,
+        latest_seq: 20,
+        aux_revision: 1,
+        aux_unchanged: true,
+        pending_permissions: [],
+        pending_questions: [],
+        pending_plan_approval: null,
+        session_turn_diffs: [],
+        active_turn_key: null
+      };
+      expect(store.applyPrependDelta(session, prependDelta, session.generation, true)).assertTrue();
+      // Exact turn/block/row identities and user disclosure state survive boundary re-keying,
+      // and anchoring `worked:<itemKey>` yields a pure head ADD (`pure_head_prepend`)!
+      expect(session.turns[0] === origTurnModel).assertTrue();
+      expect(session.turns[0].turnKey).assertEqual('turn-18');
+      expect(session.turns[0].userStepsExpandState).assertEqual(1);
+      expect(session.lastRowSyncKind).assertEqual('pure_head_prepend');
+      expect(session.lastHeadPrependInsertedRows).assertEqual(1);
+      expect(session.stageRows[0].kind).assertEqual('user_prompt');
+      expect(session.stageRows[1] === origWorkedRow).assertTrue();
+      expect(session.stageRows[2] === origReplyRow).assertTrue();
+      expect(session.stageRows[2].block === origBlockRef).assertTrue();
+
+      session.clearTurnsAndIndex();
+      expect(session.hasStageRows).assertFalse();
+      store.dispose();
+    });
+
+    it('stageRowPrecomputesStepGroupMetadataAndRoutesReuseIdsInO1', 0, () => {
+      const emptyThought: TimelineItemDto = {
+        item_type: 'assistant_thinking',
+        seq: 1,
+        item_id: 'th-1',
+        text: '   '
+      };
+      const richThought: TimelineItemDto = {
+        item_type: 'assistant_thinking',
+        seq: 2,
+        item_id: 'th-2',
+        text: 'Analyzing layout cost'
+      };
+      const failedTool: TimelineItemDto = {
+        item_type: 'tool_call',
+        seq: 3,
+        call_id: 'call-fail',
+        status: 'failed',
+        title: 'cargo test'
+      };
+      const turnDto: StageTurnDto = {
+        key: 'turn-meta-check',
+        turn_index: 0,
+        anchor_seq: 1,
+        user_prompt: null,
+        is_compaction_command: false,
+        folded_steps: [],
+        work_counts: emptyWorkCounts(),
+        work_summary_label: '',
+        work_summary_live_label: '',
+        work_summary_includes_failure: false,
+        thought_duration_ms: null,
+        turn_duration_ms: null,
+        terminal_reply: null,
+        notices: [],
+        live_segments: [
+          {
+            key: 'seg-static',
+            kind: 'step_group',
+            items: [emptyThought],
+            has_following_content: true
+          },
+          {
+            key: 'seg-thought',
+            kind: 'step_group',
+            items: [richThought],
+            has_following_content: true
+          },
+          {
+            key: 'seg-failed',
+            kind: 'step_group',
+            items: [failedTool],
+            has_following_content: false
+          }
+        ],
+        turn_diffs: [],
+        has_error: true,
+        has_unrecovered_error: true,
+        has_active_item: false,
+        started_at_ms: 1000,
+        completed_at_ms: 2000
+      };
+      const turn = new OrbitStageTurnModel(turnDto, false);
+      const rows = projectTurnToStageRows(turn, {
+        turnListIndex: 0,
+        isTurnActive: false,
+        isLastTurn: true,
+        canForkSession: true,
+        loadingOlderAtTop: false
+      });
+      expect(rows.length >= 3).assertTrue();
+      // Empty single-thought group cannot expand -> static reuse pool
+      expect(rows[0].stepIsThoughtOnly).assertTrue();
+      expect(rows[0].stepCanExpandCollapsed).assertFalse();
+      expect(resolveStepGroupReuseId(rows[0])).assertEqual('step_group:static');
+
+      // Populated thought-only group collapsed by default -> collapsed reuse pool
+      expect(rows[1].stepIsThoughtOnly).assertTrue();
+      expect(rows[1].stepCanExpandCollapsed).assertTrue();
+      expect(resolveStepGroupReuseId(rows[1])).assertEqual('step_group:collapsed');
+      if (rows[1].segment !== null) {
+        rows[1].segment.userStepsExpandState = 1;
+      }
+      expect(resolveStepGroupReuseId(rows[1])).assertEqual('step_group:expanded_thought');
+
+      // Trailing unrecovered failure auto-opens -> expanded_list pool
+      expect(rows[2].stepHasUnrecoveredFailure).assertTrue();
+      expect(rows[2].stepAutoOpenForError).assertTrue();
+      expect(resolveStepGroupReuseId(rows[2])).assertEqual('step_group:expanded_list');
+
+      // Active step group routes to dedicated `step_group:active` pool
+      rows[2].stepIsActive = true;
+      expect(resolveStepGroupReuseId(rows[2])).assertEqual('step_group:active');
+    });
+
+    it('timelineItemSettledFastPathSkipsUnchangedAndAppliesMutations', 0, () => {
+      const settledToolDto: TimelineItemDto = {
+        item_type: 'tool_call',
+        seq: 10,
+        call_id: 'call-10',
+        status: 'completed',
+        title: 'Edit file',
+        text: 'done',
+        diff_files: [{
+          path: 'src/a.ets',
+          additions: 2,
+          deletions: 1,
+          lines: [{ kind: 'added', old_line: null, new_line: 1, content: 'const x = 1;' }]
+        }]
+      };
+      const item = new OrbitTimelineItemModel(settledToolDto);
+      expect(item.patchFromDto(settledToolDto)).assertFalse();
+      expect(item.lastPatchMetaChanged).assertFalse();
+
+      // Mutating status or diff_files must bypass fast path and apply cleanly
+      const updatedToolDto: TimelineItemDto = {
+        item_type: 'tool_call',
+        seq: 10,
+        call_id: 'call-10',
+        status: 'failed',
+        title: 'Edit file',
+        text: 'failed',
+        diff_files: [{
+          path: 'src/a.ets',
+          additions: 3,
+          deletions: 1,
+          lines: [
+            { kind: 'added', old_line: null, new_line: 1, content: 'const x = 1;' },
+            { kind: 'added', old_line: null, new_line: 2, content: 'const y = 2;' }
+          ]
+        }]
+      };
+      expect(item.patchFromDto(updatedToolDto)).assertTrue();
+      expect(item.status).assertEqual('failed');
+      expect(item.diffFiles[0].additions).assertEqual(3);
     });
   });
 }

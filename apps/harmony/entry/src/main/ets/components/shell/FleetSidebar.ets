@@ -322,6 +322,7 @@ struct OrbitSidebarProjectRow {
       label: params.label,
       labelColor: params.labelColor,
       labelInfo: params.labelInfo,
+      trailingText: params.trailingText,
       selected: params.selected ?? false,
       iconSize: params.iconSize ??
         (params.symbol !== undefined ? OrbitTokens.MENU_SYMBOL_SIZE : OrbitTokens.MENU_ICON_SIZE),
@@ -825,6 +826,7 @@ struct OrbitSidebarConversationRow {
       label: params.label,
       labelColor: params.labelColor,
       labelInfo: params.labelInfo,
+      trailingText: params.trailingText,
       selected: params.selected ?? false,
       iconSize: params.iconSize ??
         (params.symbol !== undefined ? OrbitTokens.MENU_SYMBOL_SIZE : OrbitTokens.MENU_ICON_SIZE),
@@ -952,13 +954,15 @@ struct OrbitSidebarConversationRow {
         MenuItem(() => {
           this.renderMenuAction({
             symbol: $r('sys.symbol.archivebox'),
-            iconColor: ORBIT_COLOR.iconSecondary,
-            label: $r('app.string.common_archive')
+            iconColor: ORBIT_COLOR.statusWarning,
+            label: $r('app.string.common_archive'),
+            labelColor: ORBIT_COLOR.statusWarning
           });
         })
           .attributeModifier(orbitNativeHeaderMenuItem(false))
           .onClick((): void => {
             this.showSessionContextMenu = false;
+            this.store.triggerHapticPreset('warning');
             this.store.archiveSession(this.conv.agent.agent_id, this.conv.host_id);
           })
       }
@@ -1022,12 +1026,22 @@ struct OrbitSidebarConversationRow {
 @ComponentV2
 export struct FleetSidebar {
   @Param topBarRowHeightVp: number = OrbitTokens.TOP_BAR_HEIGHT;
+  @Param isVisible: boolean = true;
   private readonly store: OrbitHarmonyStore = orbitRuntime();
   @Local private fleetStore: OrbitFleetStore = orbitRuntime().fleetStore;
   @Local private shellStore: OrbitShellStore = orbitRuntime().shellStore;
   private autoRevalidate: OrbitAutoRevalidateController | null = null;
   @Local private searchFocused: boolean = false;
   @Local private sidebarTimeAnchorMs: number = Date.now();
+  // Local displayed row snapshots synced immediately when `isVisible` is true and deferred while
+  // the compact drawer is hidden off-screen, eliminating 20–30ms off-screen `Repeat` jank during
+  // Main Stage scrolling without losing warm-mounted zero-pop drawer opens.
+  @Local private displayedAttentionRows: OrbitSidebarRow[] = [];
+  @Local private displayedPinnedRows: OrbitSidebarRow[] = [];
+  @Local private displayedProjectListRows: OrbitSidebarRow[] = [];
+  @Local private displayedModelLabelIndexByHost: OrbitHostModelLabelIndexMap =
+    new Map<string, OrbitProviderModelLabelIndex>();
+  private lastModelLabelIndexRev: number = -1;
   private searchDebounceTimerId: number = -1;
   private readonly sortFilterMenuOpts: MenuOptions = orbitNativeMenuOptions(Placement.BottomRight);
   private readonly addProjectMenuOpts: MenuOptions = orbitNativeMenuOptions(Placement.BottomRight);
@@ -1061,8 +1075,38 @@ export struct FleetSidebar {
     this.ensureAutoRevalidate().setVisible(visible);
   }
 
+  private syncDisplayedSidebarRows(): void {
+    const nextAttn = this.fleetStore.sidebarAttentionRows;
+    if (this.displayedAttentionRows !== nextAttn) {
+      this.displayedAttentionRows = nextAttn;
+    }
+    const nextPin = this.fleetStore.sidebarPinnedRows;
+    if (this.displayedPinnedRows !== nextPin) {
+      this.displayedPinnedRows = nextPin;
+    }
+    const nextProj = this.fleetStore.sidebarProjectListRows;
+    if (this.displayedProjectListRows !== nextProj) {
+      this.displayedProjectListRows = nextProj;
+    }
+    const detailRev = this.fleetStore.hostDetailRevision;
+    if (detailRev !== this.lastModelLabelIndexRev) {
+      this.lastModelLabelIndexRev = detailRev;
+      const hosts = this.fleetStore.hosts;
+      const out: OrbitHostModelLabelIndexMap = new Map<string, OrbitProviderModelLabelIndex>();
+      for (let i = 0; i < hosts.length; i += 1) {
+        const hostId = hosts[i].host_id;
+        const detail = this.fleetStore.getCachedHostDetail(hostId);
+        if (detail !== null && detail.provider_catalogs.length > 0) {
+          out.set(hostId, buildProviderModelLabelIndex(detail.provider_catalogs));
+        }
+      }
+      this.displayedModelLabelIndexByHost = out;
+    }
+  }
+
   aboutToAppear(): void {
     this.sidebarTimeAnchorMs = Date.now();
+    this.syncDisplayedSidebarRows();
     this.syncAutoRevalidateVisibility();
   }
 
@@ -1081,9 +1125,28 @@ export struct FleetSidebar {
     this.autoRevalidate?.update({ scopeKey: this.currentRevalidateScope() });
   }
 
-  @Monitor('fleetStore.fleetRevision', 'fleetStore.hostDetailRevision', 'fleetStore.sidebarView')
+  @Monitor(
+    'fleetStore.fleetRevision',
+    'fleetStore.hostDetailRevision',
+    'fleetStore.sidebarView',
+    'fleetStore.sidebarAttentionRows',
+    'fleetStore.sidebarPinnedRows',
+    'fleetStore.sidebarProjectListRows'
+  )
   onSidebarDataRefreshed(_mon: IMonitor): void {
+    if (!this.isVisible) {
+      return;
+    }
     this.sidebarTimeAnchorMs = Date.now();
+    this.syncDisplayedSidebarRows();
+  }
+
+  @Monitor('isVisible')
+  onDrawerVisibilityChanged(_mon: IMonitor): void {
+    if (this.isVisible) {
+      this.sidebarTimeAnchorMs = Date.now();
+      this.syncDisplayedSidebarRows();
+    }
   }
 
   @Monitor('shellStore.sidebarOpen', 'shellStore.isFullScreenPagePresented')
@@ -1141,24 +1204,6 @@ export struct FleetSidebar {
   @Computed
   get hostDisplayNames(): string[] {
     return collectHostDisplayNames(this.fleetStore.hosts);
-  }
-
-  @Computed
-  get modelLabelIndexByHost(): OrbitHostModelLabelIndexMap {
-    const rev = this.fleetStore.hostDetailRevision;
-    const hosts = this.fleetStore.hosts;
-    const out: OrbitHostModelLabelIndexMap = new Map<string, OrbitProviderModelLabelIndex>();
-    if (rev < 0) {
-      return out;
-    }
-    for (let i = 0; i < hosts.length; i += 1) {
-      const hostId = hosts[i].host_id;
-      const detail = this.fleetStore.getCachedHostDetail(hostId);
-      if (detail !== null && detail.provider_catalogs.length > 0) {
-        out.set(hostId, buildProviderModelLabelIndex(detail.provider_catalogs));
-      }
-    }
-    return out;
   }
 
   @Computed
@@ -1263,6 +1308,7 @@ export struct FleetSidebar {
       label: params.label,
       labelColor: params.labelColor,
       labelInfo: params.labelInfo,
+      trailingText: params.trailingText,
       selected: params.selected ?? false,
       iconSize: params.iconSize ??
         (params.symbol !== undefined ? OrbitTokens.MENU_SYMBOL_SIZE : OrbitTokens.MENU_ICON_SIZE),
@@ -1363,7 +1409,7 @@ export struct FleetSidebar {
               symbol: $r('sys.symbol.archivebox'),
               iconColor: ORBIT_COLOR.iconPrimary,
               label: $r('app.string.sidebar_archived'),
-              labelInfo: this.archivedSessionCount > 0 ? `${this.archivedSessionCount}` : undefined
+              trailingText: this.archivedSessionCount > 0 ? `${this.archivedSessionCount}` : undefined
             });
           })
             .attributeModifier(orbitNativeHeaderMenuItem(false))
@@ -1407,49 +1453,6 @@ export struct FleetSidebar {
       }
     }
     .attributeModifier(orbitNativeHeaderMenu(ORBIT_COLOR, OrbitTokens.MENU_WIDTH_STANDARD))
-  }
-
-  @Builder
-  private renderConvSwipeActions(conv: SidebarConversationDto) {
-    Row({ space: OrbitTokens.SPACE_XS }) {
-      Button({ type: ButtonType.Circle, stateEffect: true }) {
-        SymbolGlyph(conv.is_pinned ? $r('sys.symbol.pin_slash') : $r('sys.symbol.pin'))
-          .fontSize(16)
-          .minFontScale(1)
-          .maxFontScale(1)
-          .fontColor([ORBIT_COLOR.onAccent])
-          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-      }
-      .width(OrbitTokens.CONTROL_SM)
-      .height(OrbitTokens.CONTROL_SM)
-      .padding(0)
-      .backgroundColor(ORBIT_COLOR.accentPrimaryFill)
-      .accessibilityText(conv.is_pinned ? $r('app.string.sidebar_unpin') : $r('app.string.sidebar_pin'))
-      .onClick((): void => {
-        this.store.triggerHapticPreset('selection');
-        this.store.togglePinThread(conv.host_id, conv.agent.agent_id);
-      })
-
-      Button({ type: ButtonType.Circle, stateEffect: true }) {
-        SymbolGlyph($r('sys.symbol.archivebox'))
-          .fontSize(16)
-          .minFontScale(1)
-          .maxFontScale(1)
-          .fontColor([ORBIT_COLOR.onAccent])
-          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-      }
-      .width(OrbitTokens.CONTROL_SM)
-      .height(OrbitTokens.CONTROL_SM)
-      .padding(0)
-      .backgroundColor(ORBIT_COLOR.statusWarning)
-      .accessibilityText($r('app.string.common_archive'))
-      .onClick((): void => {
-        this.store.triggerHapticPreset('warning');
-        this.store.archiveSession(conv.agent.agent_id, conv.host_id);
-      })
-    }
-    .padding({ left: OrbitTokens.SPACE_XS, right: OrbitTokens.SPACE_SM })
-    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -1943,7 +1946,7 @@ export struct FleetSidebar {
         this.renderPrimaryNavEntries()
 
         List() {
-            if (this.fleetStore.sidebarAttentionRows.length > 0) {
+            if (this.displayedAttentionRows.length > 0) {
               ListItem() {
                 this.renderSidebarSectionHeader(
                   $r('app.string.sidebar_needsAttention'),
@@ -1951,7 +1954,7 @@ export struct FleetSidebar {
                 )
               }
               .padding({ top: OrbitTokens.SPACE_SM })
-              Repeat<OrbitSidebarRow>(this.fleetStore.sidebarAttentionRows)
+              Repeat<OrbitSidebarRow>(this.displayedAttentionRows)
                 .key((row: OrbitSidebarRow): string => row.key)
                 .each((ri: RepeatItem<OrbitSidebarRow>) => {
                   ListItem() {
@@ -1962,7 +1965,7 @@ export struct FleetSidebar {
                         indentLeft: 0,
                         timeAnchorMs: this.sidebarTimeAnchorMs,
                         hostDisplayNames: this.hostDisplayNames,
-                        modelLabelIndex: this.modelLabelIndexByHost.get(ri.item.conv.host_id)
+                        modelLabelIndex: this.displayedModelLabelIndexByHost.get(ri.item.conv.host_id)
                       })
                     }
                   }
@@ -1975,7 +1978,7 @@ export struct FleetSidebar {
                 })
             }
 
-            if (this.fleetStore.sidebarPinnedRows.length > 0) {
+            if (this.displayedPinnedRows.length > 0) {
               ListItem() {
                 this.renderSidebarSectionHeader(
                   $r('app.string.sidebar_pinned'),
@@ -1983,11 +1986,11 @@ export struct FleetSidebar {
                 )
               }
               .padding({
-                top: this.fleetStore.sidebarAttentionRows.length === 0
+                top: this.displayedAttentionRows.length === 0
                   ? OrbitTokens.SPACE_SM
                   : OrbitTokens.SPACE_MD
               })
-              Repeat<OrbitSidebarRow>(this.fleetStore.sidebarPinnedRows)
+              Repeat<OrbitSidebarRow>(this.displayedPinnedRows)
                 .key((row: OrbitSidebarRow): string => row.key)
                 .each((ri: RepeatItem<OrbitSidebarRow>) => {
                   ListItem() {
@@ -1998,7 +2001,7 @@ export struct FleetSidebar {
                         indentLeft: 0,
                         timeAnchorMs: this.sidebarTimeAnchorMs,
                         hostDisplayNames: this.hostDisplayNames,
-                        modelLabelIndex: this.modelLabelIndexByHost.get(ri.item.conv.host_id)
+                        modelLabelIndex: this.displayedModelLabelIndexByHost.get(ri.item.conv.host_id)
                       })
                     }
                   }
@@ -2015,7 +2018,7 @@ export struct FleetSidebar {
               this.renderProjectsSectionHeader()
             }
 
-            Repeat<OrbitSidebarRow>(this.fleetStore.sidebarProjectListRows)
+            Repeat<OrbitSidebarRow>(this.displayedProjectListRows)
               .key((row: OrbitSidebarRow): string => row.key)
               .templateId((row: OrbitSidebarRow): string => row.kind)
               .template('hdr_empty_projects', (_ri: RepeatItem<OrbitSidebarRow>) => {
@@ -2059,23 +2062,10 @@ export struct FleetSidebar {
                       indentLeft: ri.item.indentLeft,
                       timeAnchorMs: this.sidebarTimeAnchorMs,
                       hostDisplayNames: this.hostDisplayNames,
-                      modelLabelIndex: this.modelLabelIndexByHost.get(ri.item.conv.host_id)
+                      modelLabelIndex: this.displayedModelLabelIndexByHost.get(ri.item.conv.host_id)
                     })
                   }
                 }
-                .swipeAction(
-                  ri.item.conv !== null
-                    ? {
-                        end: {
-                          builder: (): void => {
-                            if (ri.item.conv !== null) {
-                              this.renderConvSwipeActions(ri.item.conv);
-                            }
-                          }
-                        }
-                      }
-                    : {}
-                )
                 .padding({
                   left: OrbitTokens.SPACE_SM,
                   right: OrbitTokens.SPACE_SM,
@@ -2086,7 +2076,7 @@ export struct FleetSidebar {
               .each((_ri: RepeatItem<OrbitSidebarRow>) => {
                 ListItem() {}
               })
-              .virtualScroll({ totalCount: this.fleetStore.sidebarProjectListRows.length })
+              .virtualScroll({ totalCount: this.displayedProjectListRows.length })
           }
           .cachedCount(5)
           .width('100%')
